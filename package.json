@@ -1,0 +1,14 @@
+{
+  "name": "openpanel-roku",
+  "version": "1.0.0",
+  "description": "OpenPanel analytics SDK for Roku, written in BrighterScript. Mirrors the @openpanel/sdk API and sends events via the OpenPanel REST API.",
+  "keywords": ["ropm", "roku", "brightscript", "openpanel", "analytics"],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/subekti404dev/openpanel-roku.git"
+  },
+  "ropm": {
+    "packageRootDir": "."
+  }
+}

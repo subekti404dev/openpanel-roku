@@ -1,0 +1,246 @@
+' OpenPanel Roku SDK (BrighterScript)
+' Mirrors the public API of @openpanel/sdk (https://www.npmjs.com/package/@openpanel/sdk)
+' Network calls are synchronous (blocking). For production, call from a SceneGraph Task
+' so you don't block the render thread. clientSecret is REQUIRED for server-side events.
+'
+' Usage:
+'   op = new OpenPanel({ clientId: "YOUR_CLIENT_ID", clientSecret: "YOUR_CLIENT_SECRET" })
+'   op.identify({ profileId: "user-123", email: "a@b.com" })
+'   op.track("app_opened", { screen: "home" })
+'   op.setGroup("org_acme")
+'   op.increment({ profileId: "user-123", property: "visits" })
+'   op.revenue(9.99, { plan: "pro" })
+
+class OpenPanel
+    ' config
+    private clientId as string
+    private clientSecret as string
+    private apiUrl as string
+    private sdk as string
+    private sdkVersion as string
+    private debug as boolean
+
+    ' state
+    private profileId as dynamic
+    private groups as object
+    private deviceId as string
+    private sessionId as string
+    private globalProps as object
+
+    sub new(options as object)
+        m.clientId = options.clientId
+        m.clientSecret = options.clientSecret <> invalid ? options.clientSecret : ""
+        m.apiUrl = options.apiUrl <> invalid ? options.apiUrl : "https://api.openpanel.dev"
+        m.sdk = options.sdk <> invalid ? options.sdk : "ropm-openpanel"
+        m.sdkVersion = options.sdkVersion <> invalid ? options.sdkVersion : "1.0.0"
+        m.debug = options.debug <> invalid ? options.debug : false
+        m.groups = []
+        m.globalProps = {}
+        m.profileId = invalid
+        m.deviceId = m.getStoredDeviceId()
+        m.sessionId = m.generateUuid()
+    end sub
+
+    ' --- Public API (signatures match @openpanel/sdk) ---
+
+    public sub track(name as string, properties = invalid as object)
+        userProps = properties
+        if userProps = invalid then userProps = {}
+
+        groupList = m.groups
+        if userProps.groups <> invalid and type(userProps.groups) = "roArray"
+            groupList = m.unionArrays(m.groups, userProps.groups)
+        end if
+
+        cleanProps = {}
+        for each k in userProps
+            if k <> "groups" and k <> "profileId"
+                cleanProps[k] = userProps[k]
+            end if
+        end for
+
+        payload = {
+            name: name,
+            properties: m.mergeObjects(m.globalProps, cleanProps)
+        }
+        if m.profileId <> invalid then payload.profileId = m.profileId
+        if userProps.profileId <> invalid then payload.profileId = userProps.profileId
+        if groupList.count() > 0 then payload.groups = groupList
+
+        m.sendRequest({ type: "track", payload: payload })
+    end sub
+
+    public sub identify(payload as object)
+        if payload = invalid or payload.profileId = invalid then return
+        m.profileId = payload.profileId
+
+        if payload.count() > 1
+            p = {}
+            for each k in payload
+                if k <> "properties" then p[k] = payload[k]
+            end for
+            if payload.properties <> invalid
+                p.properties = m.mergeObjects(m.globalProps, payload.properties)
+            else
+                p.properties = m.globalProps
+            end if
+            m.sendRequest({ type: "identify", payload: p })
+        end if
+    end sub
+
+    public sub upsertGroup(payload as object)
+        m.sendRequest({ type: "group", payload: payload })
+    end sub
+
+    public sub setGroup(groupId as string)
+        if not m.arrayContains(m.groups, groupId) then m.groups.push(groupId)
+        m.sendRequest({ type: "assign_group", payload: { groupIds: [groupId], profileId: m.profileId } })
+    end sub
+
+    public sub setGroups(groupIds as object)
+        m.groups = m.unionArrays(m.groups, groupIds)
+        m.sendRequest({ type: "assign_group", payload: { groupIds: groupIds, profileId: m.profileId } })
+    end sub
+
+    public sub increment(payload as object)
+        if payload.profileId = invalid then payload.profileId = m.profileId
+        m.sendRequest({ type: "increment", payload: payload })
+    end sub
+
+    public sub decrement(payload as object)
+        if payload.profileId = invalid then payload.profileId = m.profileId
+        m.sendRequest({ type: "decrement", payload: payload })
+    end sub
+
+    public sub revenue(amount as float, properties = invalid as object)
+        props = properties
+        if props = invalid then props = {}
+        if m.deviceId <> invalid and m.deviceId <> "" then props.__deviceId = m.deviceId
+        props.__revenue = amount
+        m.track("revenue", props)
+    end sub
+
+    public sub setGlobalProperties(properties as object)
+        m.globalProps = m.mergeObjects(m.globalProps, properties)
+    end sub
+
+    public sub clear()
+        m.profileId = invalid
+        m.groups = []
+        m.deviceId = invalid
+        m.sessionId = invalid
+    end sub
+
+    public function getDeviceId() as string
+        return m.deviceId <> invalid ? m.deviceId : ""
+    end function
+
+    public function getSessionId() as string
+        return m.sessionId <> invalid ? m.sessionId : ""
+    end function
+
+    ' --- Private helpers ---
+
+    private sub sendRequest(body as object)
+        url = m.apiUrl + "/track"
+        request = createObject("roUrlTransfer")
+        request.setCertificatesFile("common:/certs/ca-bundle.crt")
+        request.initClientCertificates()
+        request.enableHostVerification(true)
+        request.enablePeerVerification(true)
+        request.setUrl(url)
+        request.setRequest("POST")
+        request.addHeader("Content-Type", "application/json")
+        request.addHeader("openpanel-client-id", m.clientId)
+        if m.clientSecret <> ""
+            request.addHeader("openpanel-client-secret", m.clientSecret)
+        end if
+        request.addHeader("openpanel-sdk-name", m.sdk)
+        request.addHeader("openpanel-sdk-version", m.sdkVersion)
+
+        json = formatJson(body)
+        response = request.postFromString(json)
+
+        if m.debug and response <> invalid
+            print "[OpenPanel] response: "; response
+        end if
+
+        if response <> invalid and response <> ""
+            parsed = parseJson(response)
+            if parsed <> invalid
+                if parsed.deviceId <> invalid then m.deviceId = parsed.deviceId
+                if parsed.sessionId <> invalid then m.sessionId = parsed.sessionId
+            end if
+        end if
+    end sub
+
+    private function mergeObjects(a as object, b as object) as object
+        result = {}
+        if a <> invalid
+            for each k in a
+                result[k] = a[k]
+            end for
+        end if
+        if b <> invalid
+            for each k in b
+                result[k] = b[k]
+            end for
+        end if
+        return result
+    end function
+
+    private function unionArrays(a as object, b as object) as object
+        result = []
+        if a <> invalid
+            for each item in a
+                if not m.arrayContains(result, item) then result.push(item)
+            end for
+        end if
+        if b <> invalid
+            for each item in b
+                if not m.arrayContains(result, item) then result.push(item)
+            end for
+        end if
+        return result
+    end function
+
+    private function arrayContains(arr as object, value as dynamic) as boolean
+        if arr = invalid then return false
+        for each item in arr
+            if item = value then return true
+        end for
+        return false
+    end function
+
+    private function getStoredDeviceId() as string
+        sec = createObject("roRegistrySection", "openpanel")
+        if sec <> invalid and sec.exists("deviceId")
+            return sec.read("deviceId")
+        end if
+        id = m.generateUuid()
+        if sec <> invalid
+            sec.write("deviceId", id)
+            sec.flush()
+        end if
+        return id
+    end function
+
+    private function generateUuid() as string
+        hex = "0123456789abcdef"
+        result = ""
+        for i = 1 to 32
+            if i = 9 or i = 14 or i = 19 or i = 24
+                result = result + "-"
+            else if i = 15
+                result = result + "4"
+            else if i = 20
+                pos = rnd(0) mod 4 + 9
+                result = result + mid(hex, pos, 1)
+            else
+                pos = rnd(0) mod 16 + 1
+                result = result + mid(hex, pos, 1)
+            end if
+        end for
+        return result
+    end function
+end class
